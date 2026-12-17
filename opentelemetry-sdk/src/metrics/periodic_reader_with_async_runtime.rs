@@ -1,5 +1,6 @@
 use std::{
     env, fmt, mem,
+    num::NonZeroUsize,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -52,7 +53,7 @@ const METRIC_EXPORT_TIMEOUT_NAME: &str = "OTEL_METRIC_EXPORT_TIMEOUT";
 pub struct PeriodicReaderBuilder<E, RT> {
     interval: Duration,
     timeout: Duration,
-    max_export_batch_size: Option<usize>,
+    max_export_batch_size: Option<NonZeroUsize>,
     exporter: E,
     runtime: RT,
 }
@@ -68,7 +69,7 @@ where
 
     /// Builds the defaults, taking the already resolved value of
     /// `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE`.
-    fn with_env_batch_size(exporter: E, runtime: RT, env_batch_size: Option<usize>) -> Self {
+    fn with_env_batch_size(exporter: E, runtime: RT, env_batch_size: Option<NonZeroUsize>) -> Self {
         let interval = env::var(METRIC_EXPORT_INTERVAL_NAME)
             .ok()
             .and_then(|v| v.parse().map(Duration::from_millis).ok())
@@ -136,7 +137,7 @@ where
     /// environment variable is used, and without it the whole collection is
     /// exported at once.
     pub fn with_max_export_batch_size(mut self, size: usize) -> Self {
-        if size > 0 {
+        if let Some(size) = NonZeroUsize::new(size) {
             self.max_export_batch_size = Some(size);
         }
         self
@@ -277,7 +278,7 @@ enum ProducerOrWorker<E: PushMetricExporter> {
 struct PeriodicReaderWorker<E: PushMetricExporter, RT: Runtime> {
     reader: PeriodicReader<E>,
     timeout: Duration,
-    max_export_batch_size: Option<usize>,
+    max_export_batch_size: Option<NonZeroUsize>,
     runtime: RT,
     rm: ResourceMetrics,
 }
@@ -301,12 +302,12 @@ impl<E: PushMetricExporter, RT: Runtime> PeriodicReaderWorker<E, RT> {
             count = self.rm.scope_metrics.len(),
         );
         match self.max_export_batch_size {
-            Some(max) if data_point_count(&self.rm) > max => {
+            Some(max) if data_point_count(&self.rm) > max.get() => {
                 let batches = split_into_batches(&mut self.rm, max);
                 otel_debug!(
                     name: "PeriodicReaderWorker.SplitIntoBatches",
                     batch_count = batches.len(),
-                    max_export_batch_size = max,
+                    max_export_batch_size = max.get(),
                 );
                 let total = batches.len();
                 let mut first_error = None;

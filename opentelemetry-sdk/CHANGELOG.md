@@ -5,6 +5,9 @@
 - Added `ResourceMetrics::set_resource`, so a custom reader or exporter can
   set the resource of a collection before the export, for example to export
   with a resource other than the one the provider was built with.
+- Made `split_into_batches` public in `opentelemetry_sdk::metrics`, with the
+  limit as `NonZeroUsize`, so a caller that collects with a `ManualReader`
+  can export in batches of at most that many data points.
 - Added `with_max_export_batch_size` and the `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE`
   environment variable to both `PeriodicReader`s. A collection above the limit
   is exported in several batches. ([#3903](https://github.com/open-telemetry/opentelemetry-rust/pull/3903))

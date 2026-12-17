@@ -8,6 +8,8 @@
 //!
 //! [spec]: https://opentelemetry.io/docs/specs/otel/metrics/sdk/#periodic-exporting-metricreader
 
+use std::num::NonZeroUsize;
+
 use opentelemetry::otel_warn;
 
 use super::data::{
@@ -20,7 +22,7 @@ use super::data::{
 ///
 /// Reads the variable for the periodic reader builders. Unset means no limit;
 /// zero and unparsable values are ignored with a warning.
-pub(crate) fn max_batch_size_from_env() -> Option<usize> {
+pub(crate) fn max_batch_size_from_env() -> Option<NonZeroUsize> {
     parse_max_batch_size(
         std::env::var(super::OTEL_METRIC_EXPORT_MAX_BATCH_SIZE)
             .ok()
@@ -30,10 +32,10 @@ pub(crate) fn max_batch_size_from_env() -> Option<usize> {
 
 /// Parses the value of `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE`. Split from the
 /// environment lookup so it can be tested without touching process state.
-pub(crate) fn parse_max_batch_size(value: Option<&str>) -> Option<usize> {
+pub(crate) fn parse_max_batch_size(value: Option<&str>) -> Option<NonZeroUsize> {
     let value = value?;
-    match value.trim().parse::<usize>() {
-        Ok(size) if size > 0 => Some(size),
+    match value.trim().parse::<NonZeroUsize>() {
+        Ok(size) => Some(size),
         _ => {
             otel_warn!(
                 name: "PeriodicReader.InvalidMaxExportBatchSize",
@@ -60,8 +62,8 @@ pub(crate) fn data_point_count(rm: &ResourceMetrics) -> usize {
 /// Data points keep their original order and every batch except the last one
 /// is full. Metrics without data points are dropped. After the call `rm` no
 /// longer holds any scope metrics.
-pub(crate) fn split_into_batches(rm: &mut ResourceMetrics, max: usize) -> Vec<ResourceMetrics> {
-    debug_assert!(max > 0, "the batch size must be positive");
+pub fn split_into_batches(rm: &mut ResourceMetrics, max: NonZeroUsize) -> Vec<ResourceMetrics> {
+    let max = max.get();
 
     // Invariants: `current` is the batch being filled and `room` is how many
     // more data points it can take (always above zero between metrics, since a
@@ -414,6 +416,10 @@ mod tests {
         }
     }
 
+    fn nz(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).expect("test sizes are positive")
+    }
+
     fn sizes(batches: &[ResourceMetrics]) -> Vec<usize> {
         batches.iter().map(data_point_count).collect()
     }
@@ -433,16 +439,16 @@ mod tests {
     #[test]
     fn empty_input_produces_no_batches() {
         let mut rm = resource_metrics(vec![]);
-        assert!(split_into_batches(&mut rm, 5).is_empty());
+        assert!(split_into_batches(&mut rm, nz(5)).is_empty());
 
         let mut rm = resource_metrics(vec![scope("a", vec![sum_metric("s", 0)])]);
-        assert!(split_into_batches(&mut rm, 5).is_empty());
+        assert!(split_into_batches(&mut rm, nz(5)).is_empty());
     }
 
     #[test]
     fn single_batch_when_everything_fits() {
         let mut rm = resource_metrics(vec![scope("a", vec![sum_metric("s", 3)])]);
-        let batches = split_into_batches(&mut rm, 3);
+        let batches = split_into_batches(&mut rm, nz(3));
         assert_eq!(sizes(&batches), vec![3]);
         assert_eq!(batches[0].scope_metrics().count(), 1);
     }
@@ -450,7 +456,7 @@ mod tests {
     #[test]
     fn splits_one_metric_into_full_batches_and_a_remainder() {
         let mut rm = resource_metrics(vec![scope("a", vec![sum_metric("s", 7)])]);
-        let batches = split_into_batches(&mut rm, 3);
+        let batches = split_into_batches(&mut rm, nz(3));
         assert_eq!(sizes(&batches), vec![3, 3, 1]);
         let flat = flatten(&batches);
         let expected: Vec<_> = (0..7)
@@ -468,7 +474,7 @@ mod tests {
                 vec![histogram_metric("h1", 3), exp_histogram_metric("e1", 2)],
             ),
         ]);
-        let batches = split_into_batches(&mut rm, 4);
+        let batches = split_into_batches(&mut rm, nz(4));
         assert_eq!(sizes(&batches), vec![4, 4, 1]);
         for b in &batches {
             assert!(data_point_count(b) <= 4);
@@ -495,7 +501,7 @@ mod tests {
     #[test]
     fn metric_split_across_batches_repeats_scope_and_metadata() {
         let mut rm = resource_metrics(vec![scope("a", vec![sum_metric("s", 5)])]);
-        let batches = split_into_batches(&mut rm, 2);
+        let batches = split_into_batches(&mut rm, nz(2));
         assert_eq!(sizes(&batches), vec![2, 2, 1]);
         for batch in &batches {
             assert_eq!(
@@ -526,7 +532,7 @@ mod tests {
                 gauge_metric("g", 3),
             ],
         )]);
-        let batches = split_into_batches(&mut rm, 2);
+        let batches = split_into_batches(&mut rm, nz(2));
         let mut seen = 0;
         for batch in &batches {
             for sm in batch.scope_metrics() {
@@ -561,7 +567,7 @@ mod tests {
             "a",
             vec![sum_metric("s", 2), exp_histogram_metric("e", 2)],
         )]);
-        let batches = split_into_batches(&mut rm, 1);
+        let batches = split_into_batches(&mut rm, nz(1));
         assert_eq!(sizes(&batches), vec![1, 1, 1, 1]);
     }
 
@@ -575,7 +581,7 @@ mod tests {
                 sum_metric("empty2", 0),
             ],
         )]);
-        let batches = split_into_batches(&mut rm, 2);
+        let batches = split_into_batches(&mut rm, nz(2));
         assert_eq!(sizes(&batches), vec![2]);
         assert_eq!(
             batches[0].scope_metrics().next().unwrap().metrics().count(),
@@ -586,22 +592,22 @@ mod tests {
     #[test]
     fn exact_multiple_does_not_emit_a_trailing_empty_batch() {
         let mut rm = resource_metrics(vec![scope("a", vec![sum_metric("s", 6)])]);
-        let batches = split_into_batches(&mut rm, 3);
+        let batches = split_into_batches(&mut rm, nz(3));
         assert_eq!(sizes(&batches), vec![3, 3]);
     }
 
     #[test]
     fn source_is_drained() {
         let mut rm = resource_metrics(vec![scope("a", vec![sum_metric("s", 4)])]);
-        let _ = split_into_batches(&mut rm, 2);
+        let _ = split_into_batches(&mut rm, nz(2));
         assert!(rm.scope_metrics.is_empty());
     }
 
     #[test]
     fn max_batch_size_value_is_parsed() {
         assert_eq!(parse_max_batch_size(None), None);
-        assert_eq!(parse_max_batch_size(Some("200")), Some(200));
-        assert_eq!(parse_max_batch_size(Some(" 7 ")), Some(7));
+        assert_eq!(parse_max_batch_size(Some("200")), Some(nz(200)));
+        assert_eq!(parse_max_batch_size(Some(" 7 ")), Some(nz(7)));
         for bad in ["0", "-1", "abc", "", "1.5"] {
             assert_eq!(parse_max_batch_size(Some(bad)), None, "{bad:?} is ignored");
         }

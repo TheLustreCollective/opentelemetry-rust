@@ -1,5 +1,6 @@
 use std::{
     env, fmt,
+    num::NonZeroUsize,
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc, Mutex, Weak,
@@ -44,7 +45,7 @@ pub const OTEL_METRIC_EXPORT_MAX_BATCH_SIZE: &str = "OTEL_METRIC_EXPORT_MAX_BATC
 #[derive(Debug)]
 pub struct PeriodicReaderBuilder<E> {
     interval: Duration,
-    max_export_batch_size: Option<usize>,
+    max_export_batch_size: Option<NonZeroUsize>,
     exporter: E,
 }
 
@@ -58,7 +59,7 @@ where
 
     /// Builds the defaults, taking the already resolved value of
     /// `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE`.
-    fn with_env_batch_size(exporter: E, env_batch_size: Option<usize>) -> Self {
+    fn with_env_batch_size(exporter: E, env_batch_size: Option<NonZeroUsize>) -> Self {
         let interval = env::var(OTEL_METRIC_EXPORT_INTERVAL)
             .ok()
             .and_then(|v| v.parse().map(Duration::from_millis).ok())
@@ -108,7 +109,7 @@ where
     /// environment variable is used, and without it the whole collection is
     /// exported at once.
     pub fn with_max_export_batch_size(mut self, size: usize) -> Self {
-        if size > 0 {
+        if let Some(size) = NonZeroUsize::new(size) {
             self.max_export_batch_size = Some(size);
         }
         self
@@ -207,7 +208,7 @@ impl<E: PushMetricExporter> PeriodicReader<E> {
         PeriodicReaderBuilder::new(exporter)
     }
 
-    fn new(exporter: E, interval: Duration, max_export_batch_size: Option<usize>) -> Self {
+    fn new(exporter: E, interval: Duration, max_export_batch_size: Option<NonZeroUsize>) -> Self {
         let (message_sender, message_receiver): (Sender<Message>, Receiver<Message>) =
             mpsc::channel();
         let exporter_arc = Arc::new(exporter);
@@ -422,7 +423,7 @@ impl<E: PushMetricExporter> fmt::Debug for PeriodicReader<E> {
 
 struct PeriodicReaderInner<E: PushMetricExporter> {
     exporter: Arc<E>,
-    max_export_batch_size: Option<usize>,
+    max_export_batch_size: Option<NonZeroUsize>,
     message_sender: mpsc::Sender<Message>,
     producer: Mutex<Option<Weak<dyn SdkProducer>>>,
 }
@@ -482,12 +483,12 @@ impl<E: PushMetricExporter> PeriodicReaderInner<E> {
         otel_debug!(name: "PeriodicReaderMetricsCollected", count = metrics_count, time_taken_in_millis = time_taken_for_collect.as_millis());
 
         match self.max_export_batch_size {
-            Some(max) if data_point_count(rm) > max => {
+            Some(max) if data_point_count(rm) > max.get() => {
                 let batches = split_into_batches(rm, max);
                 otel_debug!(
                     name: "PeriodicReaderSplitIntoBatches",
                     batch_count = batches.len(),
-                    max_export_batch_size = max
+                    max_export_batch_size = max.get()
                 );
                 let total = batches.len();
                 let mut first_error = None;
