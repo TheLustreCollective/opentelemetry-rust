@@ -2,6 +2,10 @@
 
 ## vNext
 
+- Added `ResourceMetrics::set_resource`, so a custom reader or exporter can
+  set the resource of a collection before the export, for example to export
+  with a resource other than the one the provider was built with.
+
 ## 0.33.1
 
 Released 2026-Oct-08
